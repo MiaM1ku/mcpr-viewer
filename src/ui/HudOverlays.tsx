@@ -206,7 +206,8 @@ const SlotBox: React.FC<{
   active?: boolean;
   label?: string;
 }> = ({ slot, active, label }) => {
-  const url = itemIconUrl(slot);
+  const [useAlternateCdn, setUseAlternateCdn] = useState(false);
+  const url = itemIconUrl(slot, useAlternateCdn);
   const info = lookupItemVisual(slot);
 
   return (
@@ -223,6 +224,9 @@ const SlotBox: React.FC<{
           <img
             src={url}
             alt={info?.label ?? ""}
+            onError={() => {
+              if (!useAlternateCdn) setUseAlternateCdn(true);
+            }}
             className={`h-5 w-5 [image-rendering:pixelated] sm:h-6 sm:w-6 ${
               slot.enchanted ? "drop-shadow-[0_0_6px_rgba(192,132,252,0.95)]" : ""
             }`}

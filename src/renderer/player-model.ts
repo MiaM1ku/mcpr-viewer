@@ -126,29 +126,34 @@ function normalizeSkinImageToTexture(img: HTMLImageElement): THREE.CanvasTexture
   return tex;
 }
 
-function loadJsdmirrorSteveSkin(): Promise<THREE.Texture | null> {
+function loadDefaultSteveSkin(): Promise<THREE.Texture | null> {
   if (sharedSteveTexturePromise) return sharedSteveTexturePromise;
-  const url = steveSkinAssetUrl();
-  sharedSteveTexturePromise = new Promise<THREE.Texture | null>((resolve) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    const timer = window.setTimeout(() => resolve(null), 5000);
-    img.onload = () => {
-      window.clearTimeout(timer);
-      resolve(normalizeSkinImageToTexture(img));
-    };
-    img.onerror = () => {
-      window.clearTimeout(timer);
-      resolve(null);
-    };
-    img.src = url;
-  });
+  const loadFrom = (useAlternate: boolean) =>
+    new Promise<THREE.Texture | null>((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      const timer = window.setTimeout(() => {
+        img.src = "";
+        resolve(null);
+      }, 4500);
+      img.onload = () => {
+        window.clearTimeout(timer);
+        resolve(normalizeSkinImageToTexture(img));
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      };
+      img.src = steveSkinAssetUrl(useAlternate);
+    });
+
+  sharedSteveTexturePromise = loadFrom(false).then((tex) => tex ?? loadFrom(true));
   return sharedSteveTexturePromise;
 }
 
 function loadMojangSkin(uuid: string | null, name: string): Promise<THREE.Texture | null> {
   const key = (uuid && uuid.replace(/-/g, "")) || name;
-  if (!key || key.startsWith("Player#")) return loadJsdmirrorSteveSkin();
+  if (!key || key.startsWith("Player#")) return loadDefaultSteveSkin();
   const cached = skinTextureCache.get(key);
   if (cached) return cached;
 
@@ -158,7 +163,7 @@ function loadMojangSkin(uuid: string | null, name: string): Promise<THREE.Textur
     img.crossOrigin = "anonymous";
     const timer = window.setTimeout(() => {
       img.src = "";
-      void loadJsdmirrorSteveSkin().then(resolve);
+      void loadDefaultSteveSkin().then(resolve);
     }, 5000);
     img.onload = () => {
       window.clearTimeout(timer);
@@ -166,7 +171,7 @@ function loadMojangSkin(uuid: string | null, name: string): Promise<THREE.Textur
     };
     img.onerror = () => {
       window.clearTimeout(timer);
-      void loadJsdmirrorSteveSkin().then(resolve);
+      void loadDefaultSteveSkin().then(resolve);
     };
     img.src = url;
   });

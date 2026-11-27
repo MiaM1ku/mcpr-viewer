@@ -60,7 +60,7 @@ export const App: React.FC = () => {
   const [progressStage, setProgressStage] = useState("");
   const [progressPct, setProgressPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [atlasStatus, setAtlasStatus] = useState("jsdmirror loading...");
+  const [atlasStatus, setAtlasStatus] = useState("textures loading...");
 
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -233,11 +233,7 @@ export const App: React.FC = () => {
         .then(async (atlas) => {
           if (cancelled) return;
           scene.setBlockAtlasTexture(atlas.texture);
-          setAtlasStatus(
-            atlas.fromCache
-              ? `${atlas.loadedCount}/${atlas.totalCount} cached`
-              : `${atlas.loadedCount}/${atlas.totalCount} jsdmirror`,
-          );
+          setAtlasStatus(`${atlas.loadedCount}/${atlas.totalCount} ${atlas.cdnLabel}`);
           await worker.setAtlas(atlas.tileMap, atlas.cols, atlas.rows);
           if (durationRef.current > 0) {
             const res = await worker.seek(playTimeRef.current);
@@ -506,7 +502,7 @@ export const App: React.FC = () => {
               <div>
                 <h1 className="text-lg font-bold text-white sm:text-xl">MCPR Studio</h1>
                 <p className="text-xs text-slate-400">
-                  Rust WASM + Three.js 1.8.9 PvP Replay Viewer · jsdmirror Assets
+                  Rust WASM + Three.js 1.8.9 PvP Replay Viewer · Auto jsDelivr / jsdmirror CDN
                 </p>
               </div>
             </div>

@@ -1,5 +1,9 @@
 import * as THREE from "three";
-import { getAssetCdnBase } from "./items-p47";
+import {
+  getAlternateAssetCdnBase,
+  getAssetCdnLabel,
+  resolveFastestAssetCdn,
+} from "./items-p47";
 
 /**
  * Exact 174 1.8.8 block textures referenced by `crates/mcpr-core/src/blocks_p47.rs`.
@@ -55,15 +59,15 @@ export interface BlockAtlasResult {
   loadedCount: number;
   totalCount: number;
   fromCache: boolean;
+  cdnLabel: string;
 }
 
 const TILE_PX = 16;
 const ATLAS_COLS = 16; // 16x16 = 256 tiles (tile 0 = solid white fallback, 1..174 = textures)
 const ATLAS_ROWS = 16;
-const ATLAS_CACHE_KEY = "mcpr_viewer_atlas_188_jsdmirror_v1";
+const ATLAS_CACHE_KEY = "mcpr_viewer_atlas_188_v2";
 
 interface CachedAtlasPayload {
-  cdn: string;
   tileMap: Record<string, number>;
   loadedCount: number;
   dataUrl: string;
@@ -90,17 +94,16 @@ function loadImage(url: string, timeoutMs = 8000): Promise<HTMLImageElement> {
   });
 }
 
-async function fetchBlockImageFromJsdmirror(
-  cdnBase: string,
+async function fetchBlockImageWithFallback(
+  primaryCdn: string,
+  alternateCdn: string,
   name: string,
 ): Promise<HTMLImageElement | null> {
-  const url = `${cdnBase}/blocks/${name}.png`;
   try {
-    return await loadImage(url, 8000);
+    return await loadImage(`${primaryCdn}/blocks/${name}.png`, 6500);
   } catch {
-    // One quick retry on transient mobile network hiccups (still strictly jsdmirror)
     try {
-      return await loadImage(url, 8000);
+      return await loadImage(`${alternateCdn}/blocks/${name}.png`, 6500);
     } catch {
       return null;
     }
@@ -117,16 +120,12 @@ function makeCanvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
   return texture;
 }
 
-async function tryLoadCachedAtlas(
-  cdnBase: string,
-  total: number,
-): Promise<BlockAtlasResult | null> {
+async function tryLoadCachedAtlas(total: number): Promise<BlockAtlasResult | null> {
   try {
     const raw = window.localStorage.getItem(ATLAS_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedAtlasPayload;
     if (
-      parsed.cdn !== cdnBase ||
       !parsed.dataUrl ||
       !parsed.tileMap ||
       parsed.loadedCount < Math.floor(total * 0.9)
@@ -148,6 +147,7 @@ async function tryLoadCachedAtlas(
       loadedCount: parsed.loadedCount,
       totalCount: total,
       fromCache: true,
+      cdnLabel: "cached",
     };
   } catch {
     return null;
@@ -155,22 +155,29 @@ async function tryLoadCachedAtlas(
 }
 
 /**
- * Creates a crisp 1.8.8 Minecraft block texture atlas (256x256, NearestFilter)
- * exclusively from `cdn.jsdmirror.com`, and caches the packed PNG in `localStorage`
- * so repeat mobile/desktop visits open with zero texture requests.
+ * Creates a crisp 1.8.8 Minecraft block texture atlas (256x256, NearestFilter).
+ * Automatically races `cdn.jsdelivr.net` (global primary) and `cdn.jsdmirror.com`
+ * (China mirror) so both international and mainland users get fast loading, and
+ * caches the packed PNG in `localStorage` for instant repeat visits.
  */
 export async function buildBlockTextureAtlas(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<BlockAtlasResult> {
-  const cdnBase = getAssetCdnBase();
   const total = REQUIRED_BLOCK_TEXTURES.length;
 
-  // Instant hit from localStorage cache (~40 KB PNG)
-  const cached = await tryLoadCachedAtlas(cdnBase, total);
+  // Still warm up the CDN race in the background for item icons even on atlas cache hit
+  const cdnPromise = resolveFastestAssetCdn();
+
+  const cached = await tryLoadCachedAtlas(total);
   if (cached) {
     onProgress?.(cached.loadedCount, total);
+    void cdnPromise;
     return cached;
   }
+
+  const primaryCdn = await cdnPromise;
+  const alternateCdn = getAlternateAssetCdnBase(primaryCdn);
+  const cdnLabel = getAssetCdnLabel(primaryCdn);
 
   const canvas = document.createElement("canvas");
   canvas.width = ATLAS_COLS * TILE_PX;
@@ -185,7 +192,6 @@ export async function buildBlockTextureAtlas(
   const tileMap: Record<string, number> = { __white__: 0 };
   let loadedCount = 0;
 
-  // Bounded HTTP/2 burst (gentler on mobile browsers to avoid socket starvation)
   const isCoarse =
     typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
   const CONCURRENCY = isCoarse ? 12 : 24;
@@ -195,7 +201,7 @@ export async function buildBlockTextureAtlas(
     while (cursor < total) {
       const idx = cursor++;
       const name = REQUIRED_BLOCK_TEXTURES[idx];
-      const img = await fetchBlockImageFromJsdmirror(cdnBase, name);
+      const img = await fetchBlockImageWithFallback(primaryCdn, alternateCdn, name);
       if (img) {
         const tileIndex = idx + 1;
         const col = tileIndex % ATLAS_COLS;
@@ -225,7 +231,6 @@ export async function buildBlockTextureAtlas(
   if (loadedCount >= Math.floor(total * 0.9)) {
     try {
       const payload: CachedAtlasPayload = {
-        cdn: cdnBase,
         tileMap,
         loadedCount,
         dataUrl: canvas.toDataURL("image/png"),
@@ -244,5 +249,6 @@ export async function buildBlockTextureAtlas(
     loadedCount,
     totalCount: total,
     fromCache: false,
+    cdnLabel,
   };
 }

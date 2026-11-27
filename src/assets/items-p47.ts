@@ -175,36 +175,150 @@ export function lookupItemVisual(slot: ItemSlot | null | undefined): ItemVisualI
   };
 }
 
-export const ASSET_CDN_DEFAULT =
+export const ASSET_CDN_JSDELIVR =
+  "https://cdn.jsdelivr.net/gh/PrismarineJS/minecraft-assets@master/data/1.8.8";
+export const ASSET_CDN_JSDMIRROR =
   "https://cdn.jsdmirror.com/gh/PrismarineJS/minecraft-assets@master/data/1.8.8";
 
-let cachedAssetCdnBase: string | null = null;
+const CDN_CHOICE_STORAGE_KEY = "mcpr_viewer_asset_cdn_v1";
+const CDN_CHOICE_TTL_MS = 6 * 60 * 60 * 1000;
+
+let activeAssetCdnBase: string | null = null;
+let cdnProbePromise: Promise<string> | null = null;
+
+function readExplicitAssetCdnOverride(): string | null {
+  if (typeof window === "undefined") return null;
+  const cfgOverride = window.__MCPR_INITIAL_CONFIG__?.assetCdn;
+  const queryOverride = new URLSearchParams(window.location.search).get("assetCdn");
+  const override = cfgOverride || queryOverride;
+  if (override && /^https?:\/\//i.test(override.trim())) {
+    return override.trim().replace(/\/+$/, "");
+  }
+  return null;
+}
+
+function readCachedAssetCdn(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CDN_CHOICE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { base?: string; ts?: number };
+    if (
+      (parsed.base === ASSET_CDN_JSDELIVR || parsed.base === ASSET_CDN_JSDMIRROR) &&
+      typeof parsed.ts === "number" &&
+      Date.now() - parsed.ts < CDN_CHOICE_TTL_MS
+    ) {
+      return parsed.base;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
+function saveCachedAssetCdn(base: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      CDN_CHOICE_STORAGE_KEY,
+      JSON.stringify({ base, ts: Date.now() }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function probeCdnBase(base: string, timeoutMs = 3500): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const timer = window.setTimeout(() => {
+      img.src = "";
+      reject(new Error(`Probe timeout: ${base}`));
+    }, timeoutMs);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(base);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error(`Probe failed: ${base}`));
+    };
+    img.src = `${base}/blocks/stone.png`;
+  });
+}
 
 /**
- * Resolves the 1.8.8 Minecraft asset CDN base URL (defaults to `cdn.jsdmirror.com`,
- * optionally overridable via `?assetCdn=...`).
+ * Returns the currently selected 1.8.8 asset CDN base URL.
+ * Defaults to `cdn.jsdelivr.net` (global/international primary) until the
+ * automatic jsDelivr vs jsdmirror latency race completes.
  */
 export function getAssetCdnBase(): string {
-  if (cachedAssetCdnBase) return cachedAssetCdnBase;
-  if (typeof window !== "undefined") {
-    const cfgOverride = window.__MCPR_INITIAL_CONFIG__?.assetCdn;
-    const queryOverride = new URLSearchParams(window.location.search).get("assetCdn");
-    const override = cfgOverride || queryOverride;
-    if (override && /^https?:\/\//i.test(override.trim())) {
-      cachedAssetCdnBase = override.trim().replace(/\/+$/, "");
-      return cachedAssetCdnBase;
-    }
+  if (activeAssetCdnBase) return activeAssetCdnBase;
+  const override = readExplicitAssetCdnOverride();
+  if (override) {
+    activeAssetCdnBase = override;
+    return override;
   }
-  cachedAssetCdnBase = ASSET_CDN_DEFAULT;
-  return cachedAssetCdnBase;
+  const cached = readCachedAssetCdn();
+  if (cached) {
+    activeAssetCdnBase = cached;
+    return cached;
+  }
+  return ASSET_CDN_JSDELIVR;
 }
 
-export function steveSkinAssetUrl(): string {
-  return `${getAssetCdnBase()}/entity/steve.png`;
+/** Returns the alternate CDN mirror for per-asset fallback on network errors. */
+export function getAlternateAssetCdnBase(current = getAssetCdnBase()): string {
+  return current === ASSET_CDN_JSDELIVR ? ASSET_CDN_JSDMIRROR : ASSET_CDN_JSDELIVR;
 }
 
-export function itemIconUrl(slot: ItemSlot | null | undefined): string | null {
+/** Returns a short human label (`jsDelivr` / `jsdmirror` / `custom`) for status pills. */
+export function getAssetCdnLabel(base = getAssetCdnBase()): string {
+  if (base === ASSET_CDN_JSDELIVR) return "jsDelivr";
+  if (base === ASSET_CDN_JSDMIRROR) return "jsdmirror";
+  return "custom CDN";
+}
+
+/**
+ * Automatically selects the fastest reachable CDN between `cdn.jsdelivr.net`
+ * (preferred for international users) and `cdn.jsdmirror.com` (China mirror).
+ */
+export async function resolveFastestAssetCdn(): Promise<string> {
+  const override = readExplicitAssetCdnOverride();
+  if (override) {
+    activeAssetCdnBase = override;
+    return override;
+  }
+  if (activeAssetCdnBase) return activeAssetCdnBase;
+  const cached = readCachedAssetCdn();
+  if (cached) {
+    activeAssetCdnBase = cached;
+    return cached;
+  }
+  if (!cdnProbePromise) {
+    cdnProbePromise = Promise.any([
+      probeCdnBase(ASSET_CDN_JSDELIVR),
+      probeCdnBase(ASSET_CDN_JSDMIRROR),
+    ])
+      .catch(() => ASSET_CDN_JSDELIVR)
+      .then((winner) => {
+        activeAssetCdnBase = winner;
+        saveCachedAssetCdn(winner);
+        return winner;
+      });
+  }
+  return cdnProbePromise;
+}
+
+export function steveSkinAssetUrl(useAlternate = false): string {
+  const base = useAlternate ? getAlternateAssetCdnBase() : getAssetCdnBase();
+  return `${base}/entity/steve.png`;
+}
+
+export function itemIconUrl(slot: ItemSlot | null | undefined, useAlternate = false): string | null {
   const info = lookupItemVisual(slot);
   if (!info) return null;
-  return `${getAssetCdnBase()}/${info.iconPath}`;
+  const base = useAlternate ? getAlternateAssetCdnBase() : getAssetCdnBase();
+  return `${base}/${info.iconPath}`;
 }

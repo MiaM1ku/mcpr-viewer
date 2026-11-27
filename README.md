@@ -11,8 +11,8 @@ Minecraft Web replay viewer built with Rust WebAssembly and Three.js for Minecra
   - Extracts Hypixel Room IDs (`mini200F` / `m200F`) and player kill highlights (`a was killed by b`, `a xxxx b`).
   - Generates face-culled chunk meshes with 4-corner Ambient Occlusion and transfers typed arrays zero-copy to Three.js.
 - **Three.js WebGL2 Renderer (`src/renderer/`)**:
-  - Loads 1.8.8 vanilla block, item, and fallback Steve textures via `cdn.jsdmirror.com` (`?assetCdn=` override supported) and caches the packed 256×256 atlas in `localStorage` for instant repeat opens.
-  - Renders articulated Minecraft player models with Mojang skins (`mc-heads.net`, falling back to `jsdmirror` Steve), armor overlays, held items, attack swings, crouch pose, and hurt flashes.
+  - Automatically races `cdn.jsdelivr.net` (global primary) and `cdn.jsdmirror.com` (China mirror) for 1.8.8 vanilla block, item, and fallback Steve textures (`?assetCdn=` override supported), caching the packed 256×256 atlas in `localStorage` for instant repeat opens.
+  - Renders articulated Minecraft player models with Mojang skins (`mc-heads.net`, falling back to vanilla Steve), armor overlays, held items, attack swings, crouch pose, and hurt flashes.
   - Renders F3+B hitboxes, eye-level look rays with Ray-AABB target lock checks, and live Eye-to-Hitbox reach lines.
   - Supports **Freecam**, **Follow (3rd-person orbit)**, and **1st-Person POV** cameras with both desktop (WASD/mouse) and mobile touch controls (1-finger orbit/look, 2-finger pinch zoom/dolly, and on-screen Freecam thumbstick + altitude pad).
 - **PvP Studio UI (`src/ui/`)**:
