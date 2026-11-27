@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Prevent browser scroll/zoom gestures on the 3D WebGL canvas */
+.mcpr-canvas-host canvas {
+  display: block;
+  touch-action: none;
+}
+
+/* Safe-area padding helpers for notched mobile devices */
+.safe-top {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+.safe-bottom {
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+}
+
+/* Hide horizontal scrollbar on mobile chip strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom crisp range slider for the replay scrubber */
+input[type="range"].mcpr-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  touch-action: none;
+}
+input[type="range"].mcpr-scrubber::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+input[type="range"].mcpr-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #fff;
+  margin-top: -4px;
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
+}
+
+/* Larger thumb on touch devices for comfortable scrubbing */
+@media (pointer: coarse) {
+  input[type="range"].mcpr-scrubber::-webkit-slider-runnable-track {
+    height: 8px;
+  }
+  input[type="range"].mcpr-scrubber::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+    margin-top: -7px;
+  }
+}

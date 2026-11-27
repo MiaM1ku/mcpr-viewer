@@ -1,0 +1,6 @@
+node_modules/
+dist/
+target/
+src/wasm/
+*.mcpr
+.DS_Store
