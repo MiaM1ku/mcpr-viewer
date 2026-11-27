@@ -38,6 +38,10 @@ bun run dev
 bun run typecheck && bun run build
 ```
 
+## CI & CDN Distribution
+
+Pushes to `main` and `v*` tags trigger `.github/workflows/build-dist.yml`, which compiles the Rust WASM core and Vite bundle and force-pushes `dist/` to the orphan `dist` branch (and `dist-<tag>` plus a Release tarball on `v*` tags). Static files on the `dist` branch can be served directly over `cdn.jsdmirror.com/gh/MiaM1ku/mcpr-viewer@dist/assets/{app.js,app.css,mcpr_core_bg.wasm}` (or pinned to a specific commit/tag).
+
 ## Embedding / URL Parameters
 
 Open a remote `.mcpr` automatically via query parameters:
