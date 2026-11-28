@@ -41,9 +41,15 @@ function buildGeometry(buf: RawMeshBuffers): THREE.BufferGeometry | null {
   if (buf.indices.length === 0 || buf.positions.length === 0) return null;
   const geom = new THREE.BufferGeometry();
   geom.setAttribute("position", new THREE.BufferAttribute(buf.positions, 3));
-  geom.setAttribute("normal", new THREE.BufferAttribute(buf.normals, 3));
+  geom.setAttribute(
+    "normal",
+    new THREE.BufferAttribute(buf.normals, 3, buf.normals instanceof Int8Array),
+  );
   geom.setAttribute("uv", new THREE.BufferAttribute(buf.uvs, 2));
-  geom.setAttribute("color", new THREE.BufferAttribute(buf.colors, 3));
+  geom.setAttribute(
+    "color",
+    new THREE.BufferAttribute(buf.colors, 3, buf.colors instanceof Uint8Array),
+  );
   geom.setIndex(new THREE.BufferAttribute(buf.indices, 1));
   geom.computeBoundingSphere();
   return geom;
@@ -65,6 +71,11 @@ export class ReplayScene {
   private readonly playerRigs = new Map<number, PlayerRig>();
   private readonly simpleEntities = new Map<number, SimpleEntityMarker>();
   private readonly entityInterp = new Map<number, EntityInterpState>();
+  private readonly activeEntityIds = new Set<number>();
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpLookDir = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, "YXZ");
 
   private lastSnapshotWallMs = performance.now();
   private snapshotIntervalMs = 50;
@@ -177,9 +188,9 @@ export class ReplayScene {
     if (mode === "freecam" && this.cameraMode !== "freecam") {
       // Seamlessly hand off current camera position & orientation into freecam
       this.freePos.copy(this.camera.position);
-      const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, "YXZ");
-      this.freeYaw = euler.y;
-      this.freePitch = Math.max(-1.5, Math.min(1.5, euler.x));
+      this.tmpEuler.setFromQuaternion(this.camera.quaternion, "YXZ");
+      this.freeYaw = this.tmpEuler.y;
+      this.freePitch = Math.max(-1.5, Math.min(1.5, this.tmpEuler.x));
     }
     this.cameraMode = mode;
   }
@@ -273,8 +284,14 @@ export class ReplayScene {
       this.trackedEntityId = frame.selfEntityId;
     }
 
-    const activeIds = new Set<number>();
+    const activeIds = this.activeEntityIds;
+    activeIds.clear();
+
     for (const ent of frame.entities) {
+      // Skip invisible non-player entities (e.g. hundreds of Hypixel hologram ArmorStands).
+      if (ent.kind !== "player" && ent.invisible) {
+        continue;
+      }
       activeIds.add(ent.id);
       const prev = this.entityInterp.get(ent.id);
       const teleported =
@@ -282,7 +299,7 @@ export class ReplayScene {
         isSeek ||
         Math.hypot(ent.x - prev.curr.x, ent.y - prev.curr.y, ent.z - prev.curr.z) > 10;
 
-      if (teleported) {
+      if (!prev) {
         this.entityInterp.set(ent.id, {
           prevX: ent.x,
           prevY: ent.y,
@@ -292,16 +309,22 @@ export class ReplayScene {
           prevPitch: ent.pitch,
           curr: ent,
         });
+      } else if (teleported) {
+        prev.prevX = ent.x;
+        prev.prevY = ent.y;
+        prev.prevZ = ent.z;
+        prev.prevYaw = ent.yaw;
+        prev.prevHeadYaw = ent.headYaw;
+        prev.prevPitch = ent.pitch;
+        prev.curr = ent;
       } else {
-        this.entityInterp.set(ent.id, {
-          prevX: prev.curr.x,
-          prevY: prev.curr.y,
-          prevZ: prev.curr.z,
-          prevYaw: prev.curr.yaw,
-          prevHeadYaw: prev.curr.headYaw,
-          prevPitch: prev.curr.pitch,
-          curr: ent,
-        });
+        prev.prevX = prev.curr.x;
+        prev.prevY = prev.curr.y;
+        prev.prevZ = prev.curr.z;
+        prev.prevYaw = prev.curr.yaw;
+        prev.prevHeadYaw = prev.curr.headYaw;
+        prev.prevPitch = prev.curr.pitch;
+        prev.curr = ent;
       }
 
       if (ent.kind === "player") {
@@ -466,12 +489,14 @@ export class ReplayScene {
         if (this.cameraMode === "follow") {
           this.followDist = Math.max(2.2, Math.min(24, this.followDist - delta * 0.03));
         } else if (this.cameraMode === "freecam") {
-          const forward = new THREE.Vector3(
-            -Math.sin(this.freeYaw) * Math.cos(this.freePitch),
-            Math.sin(this.freePitch),
-            -Math.cos(this.freeYaw) * Math.cos(this.freePitch),
-          ).normalize();
-          this.freePos.addScaledVector(forward, delta * 0.06);
+          this.tmpForward
+            .set(
+              -Math.sin(this.freeYaw) * Math.cos(this.freePitch),
+              Math.sin(this.freePitch),
+              -Math.cos(this.freeYaw) * Math.cos(this.freePitch),
+            )
+            .normalize();
+          this.freePos.addScaledVector(this.tmpForward, delta * 0.06);
         }
       }
       this.lastPinchDist = dist;
@@ -503,12 +528,14 @@ export class ReplayScene {
 
   private updateFreecam(dtSec: number) {
     const speed = this.flySpeed * (this.keysDown.has("ControlLeft") || this.keysDown.has("ControlRight") ? 2.2 : 1);
-    const forward = new THREE.Vector3(
-      -Math.sin(this.freeYaw) * Math.cos(this.freePitch),
-      Math.sin(this.freePitch),
-      -Math.cos(this.freeYaw) * Math.cos(this.freePitch),
-    ).normalize();
-    const right = new THREE.Vector3(Math.cos(this.freeYaw), 0, -Math.sin(this.freeYaw));
+    const forward = this.tmpForward
+      .set(
+        -Math.sin(this.freeYaw) * Math.cos(this.freePitch),
+        Math.sin(this.freePitch),
+        -Math.cos(this.freeYaw) * Math.cos(this.freePitch),
+      )
+      .normalize();
+    const right = this.tmpRight.set(Math.cos(this.freeYaw), 0, -Math.sin(this.freeYaw));
 
     let fInput = this.virtualForward;
     let rInput = this.virtualRight;
@@ -546,6 +573,10 @@ export class ReplayScene {
     const interpolatedPlayers: InterpolatedPlayer[] = [];
     let trackedInterp: InterpolatedPlayer | null = null;
 
+    const camXPos = this.camera.position.x;
+    const camYPos = this.camera.position.y;
+    const camZPos = this.camera.position.z;
+
     for (const [id, st] of this.entityInterp) {
       const x = st.prevX + (st.curr.x - st.prevX) * alpha;
       const y = st.prevY + (st.curr.y - st.prevY) * alpha;
@@ -559,6 +590,12 @@ export class ReplayScene {
         const isTracked = id === this.trackedEntityId;
         const hideForFirstPerson = this.cameraMode === "first_person" && isTracked;
         if (rig) {
+          const ddx = x - camXPos;
+          const ddy = y - camYPos;
+          const ddz = z - camZPos;
+          const showTag =
+            this.overlayConfig.nametags &&
+            (isTracked || ddx * ddx + ddy * ddy + ddz * ddz < 42 * 42);
           rig.update(
             st.curr,
             x,
@@ -568,7 +605,7 @@ export class ReplayScene {
             headYaw,
             pitch,
             this.currentReplayMs,
-            this.overlayConfig.nametags,
+            showTag,
             hideForFirstPerson,
           );
         }
@@ -598,7 +635,7 @@ export class ReplayScene {
       this.updateFreecam(dtSec);
     } else if (this.cameraMode === "first_person" && trackedInterp) {
       const eyeY = trackedInterp.y + playerEyeHeight(trackedInterp.entity.sneaking);
-      const dir = lookDirFromMcAngles(trackedInterp.headYaw, trackedInterp.pitch);
+      const dir = lookDirFromMcAngles(trackedInterp.headYaw, trackedInterp.pitch, this.tmpLookDir);
       this.camera.position.set(trackedInterp.x, eyeY, trackedInterp.z);
       this.camera.lookAt(
         trackedInterp.x + dir.x * 10,

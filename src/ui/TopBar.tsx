@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Box,
   Crosshair,
@@ -14,6 +14,7 @@ import {
   Video,
   X,
 } from "lucide-react";
+import { isNpcUuid } from "../renderer/player-model";
 import type { CameraMode, EntityState, LoadSummary, PvpOverlayConfig } from "../types";
 
 interface TopBarProps {
@@ -31,7 +32,7 @@ interface TopBarProps {
   atlasStatus: string;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
+export const TopBar: React.FC<TopBarProps> = React.memo(({
   summary,
   loadedChunks,
   cameraMode,
@@ -46,6 +47,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   atlasStatus,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Order tracked player selector: ★ self first, real players alphabetically, NPCs last.
+  const sortedPlayers = useMemo(() => {
+    return [...players].sort((a, b) => {
+      if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      const aNpc = isNpcUuid(a.uuid);
+      const bNpc = isNpcUuid(b.uuid);
+      if (aNpc !== bNpc) return aNpc ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [players]);
 
   const overlayItems: {
     key: keyof PvpOverlayConfig;
@@ -116,14 +128,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="w-full max-w-[140px] truncate bg-transparent font-mono text-xs text-slate-100 outline-none cursor-pointer"
             title="Select tracked player"
           >
-            {players.length === 0 ? (
+            {sortedPlayers.length === 0 ? (
               <option value={-1} className="bg-slate-900">
                 No players
               </option>
             ) : (
-              players.map((p) => (
+              sortedPlayers.map((p) => (
                 <option key={p.id} value={p.id} className="bg-slate-900">
-                  {p.isSelf ? `★ ${p.name}` : p.name}
+                  {p.isSelf ? `★ ${p.name}` : isNpcUuid(p.uuid) ? `[NPC] ${p.name.replace(/§./g, "")}` : p.name}
                 </option>
               ))
             )}
@@ -254,4 +266,4 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
     </header>
   );
-};
+});

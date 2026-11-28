@@ -2,7 +2,8 @@
 //! instant random-access seeking (forward and backward) and PvP telemetry.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::annotations::{
     collect_rooms_from_plain, flatten_json_chat, match_player_kill_highlight, strip_mc_formatting,
@@ -10,10 +11,15 @@ use crate::annotations::{
 };
 use crate::varint::{format_uuid, parse_uuid_str, ItemSlot, Reader};
 use crate::world::World;
-use crate::zip_stream::PacketStore;
+use crate::zip_stream::{PacketStore, PID_COMPACT_CHUNK};
 
 const KEYFRAME_INTERVAL_MS: u32 = 10_000;
 const MAX_CHAT_HISTORY: usize = 80;
+
+#[inline]
+fn is_world_packet(pid: u8) -> bool {
+    matches!(pid, PID_COMPACT_CHUNK | 0x21 | 0x22 | 0x23 | 0x26 | 0x27)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,7 +152,6 @@ struct StateSnapshot {
     self_held_slot: usize,
     self_hotbar: [Option<ItemSlot>; 9],
     self_armor: [Option<ItemSlot>; 4],
-    players: HashMap<String, PlayerProfile>,
     entities: HashMap<i32, EntityState>,
     scoreboard: ScoreboardState,
     chat: Vec<ChatMessage>,
@@ -156,6 +161,7 @@ struct StateSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct LoadSummary {
     pub duration_ms: u32,
+    pub initial_ms: u32,
     pub protocol: i32,
     pub mc_version: String,
     pub player: String,
@@ -190,7 +196,7 @@ pub struct FrameSnapshotView {
 }
 
 pub struct TimelineEngine {
-    pub store: PacketStore,
+    pub store: Arc<PacketStore>,
     pub world: World,
     pub current_idx: usize,
     pub current_ms: u32,
@@ -211,6 +217,7 @@ pub struct TimelineEngine {
     pub highlights: Vec<HighlightMarker>,
     keyframes: Vec<StateSnapshot>,
     world_resets: Vec<usize>,
+    world_pkt_indices: Vec<usize>,
     all_chat: Vec<ChatMessage>,
 }
 
@@ -237,28 +244,42 @@ impl TimelineEngine {
             highlights: Vec::new(),
             keyframes: Vec::new(),
             world_resets: vec![0],
+            world_pkt_indices: Vec::new(),
             all_chat: Vec::new(),
             world: World::new(),
             current_idx: 0,
             current_ms: 0,
             current_world_reset_idx: 0,
-            store,
+            store: Arc::new(store),
         };
 
         engine.prescan_and_index_keyframes();
 
-        // Seek straight to the first JoinGame + initial chunks (~250ms) so the world appears immediately.
-        let initial_target = engine
+        // Seek straight to the first JoinGame + initial chunk burst so the world appears immediately.
+        let first_pos_ts = engine
             .store
             .entries
             .iter()
             .find(|e| e.pid == 0x08)
-            .map(|e| e.ts_ms.saturating_add(100))
-            .unwrap_or(0);
+            .map(|e| e.ts_ms.saturating_add(100));
+        let first_chunk_ts = engine
+            .store
+            .entries
+            .iter()
+            .find(|e| matches!(e.pid, PID_COMPACT_CHUNK | 0x21 | 0x26))
+            .map(|e| e.ts_ms.saturating_add(250));
+        let initial_target = match (first_pos_ts, first_chunk_ts) {
+            (Some(p), Some(c)) => p.max(c),
+            (Some(p), None) => p,
+            (None, Some(c)) => c,
+            (None, None) => 0,
+        }
+        .min(engine.store.duration_ms);
         engine.seek_internal(initial_target);
 
         let summary = LoadSummary {
             duration_ms: engine.store.duration_ms,
+            initial_ms: engine.current_ms,
             protocol: if engine.store.metadata.protocol == 0 {
                 47
             } else {
@@ -283,21 +304,19 @@ impl TimelineEngine {
     }
 
     fn prescan_and_index_keyframes(&mut self) {
+        let store = Arc::clone(&self.store);
         let mut rooms_map: HashMap<String, RoomMarker> = HashMap::new();
         let mut highlights: Vec<HighlightMarker> = Vec::new();
         let mut next_kf_ms: u32 = 0;
         let mut saw_join = false;
-        let total = self.store.entries.len();
+        let total = store.entries.len();
 
         for idx in 0..total {
-            let (body, entry) = {
-                let (s, e) = self.store.slice(idx);
-                (s.to_vec(), e)
-            };
+            let (body, entry) = store.slice(idx);
 
             // Detect LoginSuccess at ts=0 to extract exact player name & UUID.
             if !saw_join && entry.pid == 0x02 && entry.ts_ms == 0 {
-                let mut r = Reader::new(&body);
+                let mut r = Reader::new(body);
                 if let Some(uuid_str) = r.read_string() {
                     if let Some(parsed) = parse_uuid_str(uuid_str) {
                         self.self_uuid = Some(format_uuid(&parsed));
@@ -319,13 +338,21 @@ impl TimelineEngine {
                 }
             }
 
-            // Apply non-chunk state packets so we can record lightweight entity/HUD keyframes.
-            if !matches!(entry.pid, 0x21 | 0x22 | 0x23 | 0x26 | 0x27) {
-                self.apply_non_world_packet(entry.pid, entry.ts_ms, &body, Some(&mut rooms_map), Some(&mut highlights), true);
+            if is_world_packet(entry.pid) {
+                self.world_pkt_indices.push(idx);
+            } else {
+                self.apply_non_world_packet(
+                    entry.pid,
+                    entry.ts_ms,
+                    body,
+                    Some(&mut rooms_map),
+                    Some(&mut highlights),
+                    true,
+                );
             }
 
             if entry.ts_ms >= next_kf_ms || entry.pid == 0x01 || entry.pid == 0x07 {
-                self.keyframes.push(StateSnapshot {
+                let snap = StateSnapshot {
                     pkt_idx: idx + 1,
                     ts_ms: entry.ts_ms,
                     world_reset_idx: self.current_world_reset_idx,
@@ -337,11 +364,20 @@ impl TimelineEngine {
                     self_held_slot: self.self_held_slot,
                     self_hotbar: self.self_hotbar.clone(),
                     self_armor: self.self_armor.clone(),
-                    players: self.players.clone(),
                     entities: self.entities.clone(),
                     scoreboard: self.scoreboard.clone(),
                     chat: self.chat.clone(),
-                });
+                };
+                // Coalesce multiple back-to-back resets/snapshots at the exact same timestamp.
+                if let Some(last) = self.keyframes.last_mut() {
+                    if last.ts_ms == snap.ts_ms {
+                        *last = snap;
+                    } else {
+                        self.keyframes.push(snap);
+                    }
+                } else {
+                    self.keyframes.push(snap);
+                }
                 next_kf_ms = entry.ts_ms.saturating_add(KEYFRAME_INTERVAL_MS);
             }
         }
@@ -351,8 +387,10 @@ impl TimelineEngine {
         self.rooms = rooms_vec;
         highlights.sort_by_key(|h| h.ts_ms);
         self.highlights = highlights;
+        self.world_pkt_indices.shrink_to_fit();
+        self.keyframes.shrink_to_fit();
 
-        // Reset live state before initial seek.
+        // Reset live state before initial seek (keep `self.players` global profile cache!).
         self.reset_runtime_state();
     }
 
@@ -362,7 +400,6 @@ impl TimelineEngine {
         self.current_ms = 0;
         self.current_world_reset_idx = 0;
         self.entities.clear();
-        self.players.clear();
         self.scoreboard = ScoreboardState::default();
         self.chat.clear();
         self.self_held_slot = 0;
@@ -386,51 +423,116 @@ impl TimelineEngine {
         self.build_frame_view()
     }
 
-    fn seek_internal(&mut self, target_ms: u32) {
-        // Find the latest keyframe at or before target_ms.
-        let kf_opt = self
-            .keyframes
-            .iter()
-            .rev()
-            .find(|kf| kf.ts_ms <= target_ms)
-            .cloned();
+    fn apply_world_packet(
+        world: &mut World,
+        pid: u8,
+        body: &[u8],
+        filter: Option<&HashSet<(i32, i32)>>,
+    ) {
+        match pid {
+            PID_COMPACT_CHUNK => world.apply_compact_chunk(body, filter),
+            0x21 => {
+                if let Some(allowed) = filter {
+                    let mut r = Reader::new(body);
+                    if let (Some(cx), Some(cz)) = (r.read_i32(), r.read_i32()) {
+                        if !allowed.contains(&(cx, cz)) {
+                            return;
+                        }
+                    }
+                }
+                world.apply_chunk_data(body);
+            }
+            0x22 => world.apply_multi_block_change_filtered(body, filter),
+            0x23 => world.apply_block_change_filtered(body, filter),
+            0x26 => world.apply_map_chunk_bulk(body),
+            0x27 => world.apply_explosion_filtered(body, filter),
+            _ => {}
+        }
+    }
 
-        let Some(kf) = kf_opt else {
+    fn seek_internal(&mut self, target_ms: u32) {
+        let store = Arc::clone(&self.store);
+        // Binary search latest keyframe with kf.ts_ms <= target_ms.
+        let kf_pos = self.keyframes.partition_point(|kf| kf.ts_ms <= target_ms);
+        if kf_pos == 0 {
             self.reset_runtime_state();
             self.step_forward_until(target_ms);
             return;
-        };
+        }
+        let kf = self.keyframes[kf_pos - 1].clone();
+        let target_idx = store.entries.partition_point(|e| e.ts_ms <= target_ms);
 
-        let same_world_and_forward =
-            kf.world_reset_idx == self.current_world_reset_idx && target_ms >= self.current_ms && self.current_idx > 0;
+        let same_world =
+            kf.world_reset_idx == self.current_world_reset_idx && self.current_idx > 0;
 
-        if same_world_and_forward {
+        if same_world && target_ms >= self.current_ms {
             self.step_forward_until(target_ms);
             return;
         }
 
-        // Rebuild chunk geometry cleanly from the round's JoinGame/Respawn boundary up to target_ms.
-        self.world.clear();
-        let start_world = kf.world_reset_idx;
-        let total = self.store.entries.len();
-        let mut idx = start_world;
-        while idx < total {
-            let e = self.store.entries[idx];
-            if e.ts_ms > target_ms {
-                break;
-            }
-            if matches!(e.pid, 0x21 | 0x22 | 0x23 | 0x26 | 0x27) {
-                let body = &self.store.data[e.offset as usize..(e.offset + e.len) as usize];
-                match e.pid {
-                    0x21 => self.world.apply_chunk_data(body),
-                    0x22 => self.world.apply_multi_block_change(body),
-                    0x23 => self.world.apply_block_change(body),
-                    0x26 => self.world.apply_map_chunk_bulk(body),
-                    0x27 => self.world.apply_explosion(body),
-                    _ => {}
+        if same_world && target_idx <= self.current_idx {
+            // Backward seek inside the SAME world/round!
+            // Inspect only world packets in [target_idx, self.current_idx) to see which chunks changed.
+            let wp_lo = self.world_pkt_indices.partition_point(|&i| i < target_idx);
+            let wp_hi = self
+                .world_pkt_indices
+                .partition_point(|&i| i < self.current_idx);
+
+            if wp_lo == wp_hi {
+                // Fast path: ZERO world-modifying packets between target_ms and current_ms!
+                // Keep all loaded chunks intact on CPU & GPU (0 dirty chunks).
+            } else {
+                let mut affected = HashSet::new();
+                for &pidx in &self.world_pkt_indices[wp_lo..wp_hi] {
+                    let (body, e) = store.slice(pidx);
+                    World::collect_affected_chunks(e.pid, body, &mut affected);
+                }
+
+                if affected.is_empty() {
+                    // Nothing actually touched valid block coordinates.
+                } else if affected.len() <= 48 {
+                    // Incremental chunk rollback: clear & replay ONLY the affected chunks.
+                    for &(cx, cz) in &affected {
+                        if self.world.chunks.remove(&(cx, cz)).is_some() {
+                            self.world.dirty_chunks.remove(&(cx, cz));
+                            self.world.removed_chunks.insert((cx, cz));
+                            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                if self.world.chunks.contains_key(&(cx + dx, cz + dz)) {
+                                    self.world.dirty_chunks.insert((cx + dx, cz + dz));
+                                }
+                            }
+                        }
+                    }
+                    let wp_start = self
+                        .world_pkt_indices
+                        .partition_point(|&i| i < kf.world_reset_idx);
+                    for &pidx in &self.world_pkt_indices[wp_start..wp_lo] {
+                        let (body, e) = store.slice(pidx);
+                        Self::apply_world_packet(&mut self.world, e.pid, body, Some(&affected));
+                    }
+                } else {
+                    // Many chunks changed -> rebuild world from round start via compact world index.
+                    self.world.clear();
+                    let wp_start = self
+                        .world_pkt_indices
+                        .partition_point(|&i| i < kf.world_reset_idx);
+                    for &pidx in &self.world_pkt_indices[wp_start..wp_lo] {
+                        let (body, e) = store.slice(pidx);
+                        Self::apply_world_packet(&mut self.world, e.pid, body, None);
+                    }
                 }
             }
-            idx += 1;
+        } else {
+            // Different world/round: rebuild chunk geometry cleanly from the round's reset boundary.
+            self.world.clear();
+            let wp_start = self
+                .world_pkt_indices
+                .partition_point(|&i| i < kf.world_reset_idx);
+            let wp_end = self.world_pkt_indices.partition_point(|&i| i < target_idx);
+            for &pidx in &self.world_pkt_indices[wp_start..wp_end] {
+                let (body, e) = store.slice(pidx);
+                Self::apply_world_packet(&mut self.world, e.pid, body, None);
+            }
         }
 
         // Restore entity / HUD / player state from the nearest keyframe (<=10s behind target_ms),
@@ -444,47 +546,40 @@ impl TimelineEngine {
         self.self_held_slot = kf.self_held_slot;
         self.self_hotbar = kf.self_hotbar;
         self.self_armor = kf.self_armor;
-        self.players = kf.players;
         self.entities = kf.entities;
         self.scoreboard = kf.scoreboard;
         self.chat = kf.chat;
 
         let mut e_idx = kf.pkt_idx;
-        while e_idx < total {
-            let e = self.store.entries[e_idx];
-            if e.ts_ms > target_ms {
-                break;
-            }
-            if !matches!(e.pid, 0x21 | 0x22 | 0x23 | 0x26 | 0x27) {
-                let body = self.store.data[e.offset as usize..(e.offset + e.len) as usize].to_vec();
-                self.apply_non_world_packet(e.pid, e.ts_ms, &body, None, None, false);
+        while e_idx < target_idx {
+            let (body, e) = store.slice(e_idx);
+            if !is_world_packet(e.pid) {
+                self.apply_non_world_packet(e.pid, e.ts_ms, body, None, None, false);
             }
             e_idx += 1;
         }
-        self.current_idx = e_idx.max(idx);
+        self.current_idx = target_idx;
         self.current_ms = target_ms;
     }
 
     fn step_forward_until(&mut self, target_ms: u32) {
-        let total = self.store.entries.len();
+        let store = Arc::clone(&self.store);
+        let total = store.entries.len();
         while self.current_idx < total {
-            let e = self.store.entries[self.current_idx];
+            let (body, e) = store.slice(self.current_idx);
             if e.ts_ms > target_ms {
                 break;
             }
-            let body = self.store.data[e.offset as usize..(e.offset + e.len) as usize].to_vec();
             match e.pid {
                 0x01 | 0x07 => {
                     self.world.clear();
                     self.current_world_reset_idx = self.current_idx;
-                    self.apply_non_world_packet(e.pid, e.ts_ms, &body, None, None, false);
+                    self.apply_non_world_packet(e.pid, e.ts_ms, body, None, None, false);
                 }
-                0x21 => self.world.apply_chunk_data(&body),
-                0x22 => self.world.apply_multi_block_change(&body),
-                0x23 => self.world.apply_block_change(&body),
-                0x26 => self.world.apply_map_chunk_bulk(&body),
-                0x27 => self.world.apply_explosion(&body),
-                _ => self.apply_non_world_packet(e.pid, e.ts_ms, &body, None, None, false),
+                pid if is_world_packet(pid) => {
+                    Self::apply_world_packet(&mut self.world, pid, body, None);
+                }
+                _ => self.apply_non_world_packet(e.pid, e.ts_ms, body, None, None, false),
             }
             self.current_idx += 1;
         }
@@ -521,6 +616,7 @@ impl TimelineEngine {
                     self.self_entity_id = eid;
                 }
                 self.entities.clear();
+                self.scoreboard = ScoreboardState::default();
                 self.self_hotbar = Default::default();
                 self.self_armor = Default::default();
             }
@@ -1119,7 +1215,15 @@ impl TimelineEngine {
     }
 
     pub fn build_frame_view(&mut self) -> FrameSnapshotView {
-        let (dirty, removed) = self.world.take_dirty_and_removed();
+        let (mut dirty, removed) = self.world.take_dirty_and_removed();
+        // Sort dirty chunks nearest to the player first so close terrain renders immediately.
+        let pcx = (self.self_pos[0] / 16.0).floor() as i32;
+        let pcz = (self.self_pos[2] / 16.0).floor() as i32;
+        dirty.sort_unstable_by_key(|&(cx, cz)| {
+            let dx = cx - pcx;
+            let dz = cz - pcz;
+            dx * dx + dz * dz
+        });
         let mut entities: Vec<EntityState> = self.entities.values().cloned().collect();
         entities.sort_by_key(|e| e.id);
         FrameSnapshotView {

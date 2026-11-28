@@ -28,7 +28,7 @@ interface TimelineBarProps {
   onNextHighlight: () => void;
 }
 
-export const TimelineBar: React.FC<TimelineBarProps> = ({
+export const TimelineBar: React.FC<TimelineBarProps> = React.memo(({
   currentMs,
   durationMs,
   playing,
@@ -249,4 +249,4 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
       </div>
     </div>
   );
-};
+});

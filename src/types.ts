@@ -63,6 +63,7 @@ export interface HighlightMarker {
 
 export interface LoadSummary {
   durationMs: number;
+  initialMs: number;
   protocol: number;
   mcVersion: string;
   player: string;
@@ -96,10 +97,10 @@ export interface FrameSnapshotView {
 
 export interface RawMeshBuffers {
   positions: Float32Array;
-  normals: Float32Array;
+  normals: Int8Array | Float32Array;
   uvs: Float32Array;
-  colors: Float32Array;
-  indices: Uint32Array;
+  colors: Uint8Array | Float32Array;
+  indices: Uint16Array | Uint32Array;
 }
 
 export interface ChunkMeshPayload {

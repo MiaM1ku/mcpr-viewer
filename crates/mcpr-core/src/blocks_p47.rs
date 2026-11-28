@@ -15,6 +15,9 @@ pub enum BlockShape {
     Translucent,
     SlabBottom,
     SlabTop,
+    Stairs,
+    Pane,
+    Chest,
     Bed,
     Carpet,
     Cross,
@@ -272,7 +275,7 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
             }
         }
         19 => solid("sponge", [198, 194, 72]),
-        20 | 102 => BlockVisual {
+        20 => BlockVisual {
             shape: BlockShape::Translucent,
             top_tex: "glass",
             bottom_tex: "glass",
@@ -281,6 +284,26 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
             side_tint: WHITE,
             fallback_rgb: [212, 236, 246],
             alpha: 0.42,
+        },
+        102 => BlockVisual {
+            shape: BlockShape::Pane,
+            top_tex: "glass",
+            bottom_tex: "glass",
+            side_tex: "glass",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [212, 236, 246],
+            alpha: 0.42,
+        },
+        101 => BlockVisual {
+            shape: BlockShape::Fence,
+            top_tex: "iron_block",
+            bottom_tex: "iron_block",
+            side_tex: "iron_block",
+            top_tint: [148, 154, 162],
+            side_tint: [148, 154, 162],
+            fallback_rgb: [122, 128, 136],
+            alpha: 1.0,
         },
         21 => solid("lapis_ore", [102, 114, 146]),
         22 => solid("lapis_block", [36, 68, 148]),
@@ -408,9 +431,37 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
                 164 => 5,
                 _ => 0,
             };
-            solid(PLANK_NAMES[idx], PLANK_COLORS[idx])
+            BlockVisual {
+                shape: BlockShape::Stairs,
+                top_tex: PLANK_NAMES[idx],
+                bottom_tex: PLANK_NAMES[idx],
+                side_tex: PLANK_NAMES[idx],
+                top_tint: WHITE,
+                side_tint: WHITE,
+                fallback_rgb: PLANK_COLORS[idx],
+                alpha: 1.0,
+            }
         }
-        54 | 130 | 146 => solid("planks_oak", [168, 120, 56]),
+        54 | 146 => BlockVisual {
+            shape: BlockShape::Chest,
+            top_tex: "planks_oak",
+            bottom_tex: "planks_oak",
+            side_tex: "planks_oak",
+            top_tint: [224, 186, 120],
+            side_tint: [204, 156, 86],
+            fallback_rgb: [168, 120, 56],
+            alpha: 1.0,
+        },
+        130 => BlockVisual {
+            shape: BlockShape::Chest,
+            top_tex: "obsidian",
+            bottom_tex: "obsidian",
+            side_tex: "obsidian",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [36, 32, 58],
+            alpha: 1.0,
+        },
         56 => solid("diamond_ore", [112, 168, 172]),
         57 => solid("diamond_block", [92, 220, 212]),
         58 => solid_faces("crafting_table_top", "planks_oak", "crafting_table_side", [146, 108, 66]),
@@ -426,7 +477,16 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
             fallback_rgb: [154, 118, 68],
             alpha: 1.0,
         },
-        67 => solid("cobblestone", [122, 122, 122]),
+        67 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "cobblestone",
+            bottom_tex: "cobblestone",
+            side_tex: "cobblestone",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [122, 122, 122],
+            alpha: 1.0,
+        },
         73 | 74 => solid("redstone_ore", [142, 112, 112]),
         78 => BlockVisual {
             shape: BlockShape::Carpet,
@@ -468,7 +528,7 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
         95 | 160 => {
             let idx = meta & 15;
             BlockVisual {
-                shape: BlockShape::Translucent,
+                shape: if id == 160 { BlockShape::Pane } else { BlockShape::Translucent },
                 top_tex: GLASS_NAMES[idx],
                 bottom_tex: GLASS_NAMES[idx],
                 side_tex: GLASS_NAMES[idx],
@@ -478,16 +538,47 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
                 alpha: 0.52,
             }
         }
-        98 | 109 => match meta & 3 {
+        98 => match meta & 3 {
             1 => solid("stonebrick_mossy", [112, 126, 102]),
             2 => solid("stonebrick_cracked", [118, 118, 118]),
             3 => solid("stonebrick_carved", [126, 126, 126]),
             _ => solid("stonebrick", [124, 124, 124]),
         },
+        99 => solid("", [148, 112, 80]),
+        100 => solid("", [186, 48, 44]),
+        109 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "stonebrick",
+            bottom_tex: "stonebrick",
+            side_tex: "stonebrick",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [124, 124, 124],
+            alpha: 1.0,
+        },
         103 => solid_faces("melon_top", "melon_top", "melon_side", [132, 164, 48]),
-        108 => solid("brick", [150, 94, 80]),
+        108 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "brick",
+            bottom_tex: "brick",
+            side_tex: "brick",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [150, 94, 80],
+            alpha: 1.0,
+        },
         110 => solid_faces("mycelium_top", "dirt", "mycelium_side", [114, 102, 112]),
-        112 | 114 => solid("nether_brick", [52, 28, 32]),
+        112 => solid("nether_brick", [52, 28, 32]),
+        114 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "nether_brick",
+            bottom_tex: "nether_brick",
+            side_tex: "nether_brick",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [52, 28, 32],
+            alpha: 1.0,
+        },
         116 => solid_faces("enchanting_table_top", "obsidian", "enchanting_table_side", [74, 48, 86]),
         121 => solid("end_stone", [218, 222, 164]),
         123 | 124 => solid("redstone_lamp_on", [188, 146, 86]),
@@ -495,7 +586,16 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
             let idx = meta.min(5);
             solid(PLANK_NAMES[idx], PLANK_COLORS[idx])
         }
-        128 => solid_faces("sandstone_top", "sandstone_bottom", "sandstone_normal", [216, 206, 156]),
+        128 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "sandstone_top",
+            bottom_tex: "sandstone_bottom",
+            side_tex: "sandstone_normal",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [216, 206, 156],
+            alpha: 1.0,
+        },
         129 => solid("emerald_ore", [112, 156, 122]),
         133 => solid("emerald_block", [64, 212, 104]),
         138 => solid("beacon", [132, 228, 224]),
@@ -511,7 +611,17 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
         },
         152 => solid("redstone_block", [198, 36, 24]),
         153 => solid("quartz_ore", [136, 88, 84]),
-        155 | 156 => solid("quartz_block_side", [236, 232, 224]),
+        155 => solid("quartz_block_side", [236, 232, 224]),
+        156 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "quartz_block_top",
+            bottom_tex: "quartz_block_top",
+            side_tex: "quartz_block_side",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [236, 232, 224],
+            alpha: 1.0,
+        },
         159 => {
             let idx = meta & 15;
             solid(CLAY_NAMES[idx], DYE_COLORS[idx])
@@ -548,7 +658,16 @@ pub fn lookup_block_visual(state: u16) -> BlockVisual {
         }
         172 => solid("hardened_clay", [150, 92, 66]),
         173 => solid("coal_block", [26, 26, 28]),
-        180 => solid("red_sandstone_normal", [180, 96, 42]),
+        180 => BlockVisual {
+            shape: BlockShape::Stairs,
+            top_tex: "red_sandstone_top",
+            bottom_tex: "red_sandstone_bottom",
+            side_tex: "red_sandstone_normal",
+            top_tint: WHITE,
+            side_tint: WHITE,
+            fallback_rgb: [180, 96, 42],
+            alpha: 1.0,
+        },
         // Small non-occluding decorations (buttons, pressure plates, signs, rails, air-like)
         27 | 28 | 51 | 55 | 59 | 63 | 66 | 68 | 69 | 70 | 72 | 77 | 90 | 93 | 94 | 104 | 105
         | 115 | 131 | 132 | 141 | 142 | 143 | 147 | 148 | 149 | 150 | 157 | 175 => BlockVisual {
@@ -609,5 +728,77 @@ impl TextureAtlasIndex {
         let v1 = 1.0 - (row as f32 * step_v + eps_v);
         let v0 = 1.0 - ((row + 1) as f32 * step_v - eps_v);
         Some([u0, v0, u1, v1])
+    }
+}
+
+/// Pre-compiled per-state visual record (UVs + final RGB tints) for O(1) meshing
+/// with zero string hashing or match dispatch inside the 3D block loop.
+#[derive(Debug, Clone, Copy)]
+pub struct CompiledBlockVisual {
+    pub shape: BlockShape,
+    pub top_uv: [f32; 4],
+    pub bot_uv: [f32; 4],
+    pub side_uv: [f32; 4],
+    pub top_rgb: [u8; 3],
+    pub side_rgb: [u8; 3],
+}
+
+pub struct BlockVisualTable {
+    pub entries: Box<[CompiledBlockVisual; 4096]>,
+    pub is_opaque: Box<[bool; 256]>,
+}
+
+impl BlockVisualTable {
+    pub fn from_atlas(atlas: &TextureAtlasIndex) -> Self {
+        let white_uv = atlas.uv_for("__white__").unwrap_or([0.0, 0.0, 0.001, 0.001]);
+        let dummy = CompiledBlockVisual {
+            shape: BlockShape::Air,
+            top_uv: white_uv,
+            bot_uv: white_uv,
+            side_uv: white_uv,
+            top_rgb: [0, 0, 0],
+            side_rgb: [0, 0, 0],
+        };
+        let mut entries = Box::new([dummy; 4096]);
+        let mut is_opaque = Box::new([false; 256]);
+
+        for state in 0u16..4096 {
+            let vis = lookup_block_visual(state);
+            let (top_uv, top_rgb) = match atlas.uv_for(vis.top_tex) {
+                Some(uv) => (uv, vis.top_tint),
+                None => (white_uv, vis.fallback_rgb),
+            };
+            let bot_uv = atlas.uv_for(vis.bottom_tex).unwrap_or(white_uv);
+            let (side_uv, side_rgb) = match atlas.uv_for(vis.side_tex) {
+                Some(uv) => (uv, vis.side_tint),
+                None => (white_uv, vis.fallback_rgb),
+            };
+            entries[state as usize] = CompiledBlockVisual {
+                shape: vis.shape,
+                top_uv,
+                bot_uv,
+                side_uv,
+                top_rgb,
+                side_rgb,
+            };
+            if (state & 0x0f) == 0 && vis.shape == BlockShape::Solid {
+                is_opaque[(state >> 4) as usize] = true;
+            }
+        }
+
+        Self { entries, is_opaque }
+    }
+
+    #[inline(always)]
+    pub fn get(&self, state: u16) -> &CompiledBlockVisual {
+        &self.entries[(state & 0x0fff) as usize]
+    }
+
+    #[inline(always)]
+    pub fn is_opaque_occluder(&self, state: u16) -> bool {
+        if state == 0 {
+            return false;
+        }
+        self.is_opaque[((state >> 4) & 0xff) as usize]
     }
 }

@@ -9,7 +9,7 @@ import type {
 } from "../types";
 import { formatTimeMs, McFormattedText } from "./mc-text";
 
-export const TelemetryPanel: React.FC<{ telemetry: CombatTelemetry | null }> = ({
+export const TelemetryPanel: React.FC<{ telemetry: CombatTelemetry | null }> = React.memo(({
   telemetry,
 }) => {
   if (!telemetry) return null;
@@ -106,9 +106,9 @@ export const TelemetryPanel: React.FC<{ telemetry: CombatTelemetry | null }> = (
       </div>
     </>
   );
-};
+});
 
-export const ScoreboardOverlay: React.FC<{ scoreboard: ScoreboardView | null }> = ({
+export const ScoreboardOverlay: React.FC<{ scoreboard: ScoreboardView | null }> = React.memo(({
   scoreboard,
 }) => {
   if (!scoreboard || scoreboard.lines.length === 0) return null;
@@ -128,13 +128,13 @@ export const ScoreboardOverlay: React.FC<{ scoreboard: ScoreboardView | null }> 
       </div>
     </div>
   );
-};
+});
 
 export const ChatOverlay: React.FC<{
   recentChat: ChatMessage[];
   allChat: ChatMessage[];
   onSeek: (ms: number) => void;
-}> = ({ recentChat, allChat, onSeek }) => {
+}> = React.memo(({ recentChat, allChat, onSeek }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
 
@@ -199,13 +199,13 @@ export const ChatOverlay: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 const SlotBox: React.FC<{
   slot: ItemSlot | null | undefined;
   active?: boolean;
   label?: string;
-}> = ({ slot, active, label }) => {
+}> = React.memo(({ slot, active, label }) => {
   const [useAlternateCdn, setUseAlternateCdn] = useState(false);
   const url = itemIconUrl(slot, useAlternateCdn);
   const info = lookupItemVisual(slot);
@@ -242,13 +242,13 @@ const SlotBox: React.FC<{
       )}
     </div>
   );
-};
+});
 
 export const HotbarArmorHud: React.FC<{
   hotbar: (ItemSlot | null)[];
   armor: (ItemSlot | null)[];
   heldSlot: number;
-}> = ({ hotbar, armor, heldSlot }) => {
+}> = React.memo(({ hotbar, armor, heldSlot }) => {
   return (
     <div className="pointer-events-none flex flex-col items-center gap-1 sm:flex-row sm:items-end sm:gap-2">
       {/* self_armor order from Rust: [0]=boots, [1]=legs, [2]=chest, [3]=helmet */}
@@ -274,4 +274,4 @@ export const HotbarArmorHud: React.FC<{
       </div>
     </div>
   );
-};
+});

@@ -9,33 +9,35 @@ pub mod varint;
 pub mod world;
 pub mod zip_stream;
 
-use js_sys::{Float32Array, Object, Reflect, Uint32Array};
+use js_sys::{Float32Array, Int8Array, Object, Reflect, Uint16Array, Uint32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::blocks_p47::TextureAtlasIndex;
-use crate::mesher::{mesh_chunk, MeshBuffers};
+use crate::blocks_p47::{BlockVisualTable, TextureAtlasIndex};
+use crate::mesher::{mesh_chunk_fast, MeshBuffers};
 use crate::timeline::TimelineEngine;
 use crate::zip_stream::parse_mcpr_archive;
 
 #[wasm_bindgen]
 pub struct McprEngine {
     timeline: Option<TimelineEngine>,
-    atlas: TextureAtlasIndex,
+    visual_table: BlockVisualTable,
 }
 
 #[wasm_bindgen]
 impl McprEngine {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
+        let atlas = TextureAtlasIndex::empty();
         Self {
             timeline: None,
-            atlas: TextureAtlasIndex::empty(),
+            visual_table: BlockVisualTable::from_atlas(&atlas),
         }
     }
 
     /// Configures the block texture atlas lookup (`{ "stone": 0, ... }`) built on the JS side.
     pub fn set_texture_atlas(&mut self, tile_map_json: &str, cols: u32, rows: u32) {
-        self.atlas = TextureAtlasIndex::from_json(tile_map_json, cols, rows);
+        let atlas = TextureAtlasIndex::from_json(tile_map_json, cols, rows);
+        self.visual_table = BlockVisualTable::from_atlas(&atlas);
         // Mark all currently loaded chunks dirty so they re-mesh with crisp texture UVs.
         if let Some(tl) = self.timeline.as_mut() {
             let keys: Vec<(i32, i32)> = tl.world.chunks.keys().copied().collect();
@@ -51,6 +53,16 @@ impl McprEngine {
         let (tl, summary) = TimelineEngine::from_store(store, player_hint);
         self.timeline = Some(tl);
         serde_json::to_string(&summary).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Returns JSON `FrameSnapshotView` for the current engine state without re-seeking.
+    pub fn current_frame(&mut self) -> Result<String, JsValue> {
+        let tl = self
+            .timeline
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("No replay loaded"))?;
+        let view = tl.build_frame_view();
+        serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Advances playback smoothly to `target_ms`. Returns JSON `FrameSnapshotView`.
@@ -101,7 +113,7 @@ impl McprEngine {
             .timeline
             .as_ref()
             .ok_or_else(|| JsValue::from_str("No replay loaded"))?;
-        let res = mesh_chunk(&tl.world, cx, cz, &self.atlas);
+        let res = mesh_chunk_fast(&tl.world, cx, cz, &self.visual_table);
         let root = Object::new();
         Reflect::set(&root, &JsValue::from_str("opaque"), &mesh_buffers_to_js(&res.opaque))?;
         Reflect::set(
@@ -129,7 +141,7 @@ fn mesh_buffers_to_js(buf: &MeshBuffers) -> Object {
     let _ = Reflect::set(
         &obj,
         &JsValue::from_str("normals"),
-        &Float32Array::from(buf.normals.as_slice()),
+        &Int8Array::from(buf.normals.as_slice()),
     );
     let _ = Reflect::set(
         &obj,
@@ -139,13 +151,23 @@ fn mesh_buffers_to_js(buf: &MeshBuffers) -> Object {
     let _ = Reflect::set(
         &obj,
         &JsValue::from_str("colors"),
-        &Float32Array::from(buf.colors.as_slice()),
+        &Uint8Array::from(buf.colors.as_slice()),
     );
-    let _ = Reflect::set(
-        &obj,
-        &JsValue::from_str("indices"),
-        &Uint32Array::from(buf.indices.as_slice()),
-    );
+    let vert_count = buf.positions.len() / 3;
+    if vert_count <= 65_535 {
+        let idx16: Vec<u16> = buf.indices.iter().map(|&i| i as u16).collect();
+        let _ = Reflect::set(
+            &obj,
+            &JsValue::from_str("indices"),
+            &Uint16Array::from(idx16.as_slice()),
+        );
+    } else {
+        let _ = Reflect::set(
+            &obj,
+            &JsValue::from_str("indices"),
+            &Uint32Array::from(buf.indices.as_slice()),
+        );
+    }
     obj
 }
 
@@ -387,5 +409,15 @@ mod tests {
         let f_early = engine.seek_to(500);
         assert!((f_early.self_pos[0] - 10.5).abs() < 0.01);
         assert_eq!(f_early.chat.len(), 1);
+
+        // Same-world backward seek with NO block changes between 500ms and 400ms -> 0 dirty chunks!
+        let f_back_clean = engine.seek_to(400);
+        assert_eq!(f_back_clean.dirty_chunks.len(), 0);
+        assert_eq!(engine.world.get_block(10, 64, -5), 16);
+
+        // Same-world backward seek ACROSS the 200ms BlockChange -> rolls back only the affected chunk!
+        let f_back_before_blk = engine.seek_to(150);
+        assert_eq!(engine.world.get_block(10, 64, -5), 0);
+        assert!(!f_back_before_blk.removed_chunks.is_empty() || !f_back_before_blk.dirty_chunks.is_empty());
     }
 }

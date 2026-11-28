@@ -77,6 +77,11 @@ export const App: React.FC = () => {
   const speedRef = useRef(1);
   const durationRef = useRef(0);
   const busyRef = useRef(false);
+  const seekInFlightRef = useRef(false);
+  const pendingSeekMsRef = useRef<number | null>(null);
+  const seekEpochRef = useRef(0);
+  const followSelfRef = useRef(true);
+  const trackedEntityIdRef = useRef(-1);
   const cameraModeRef = useRef<CameraMode>("follow");
   const frameRef = useRef<FrameSnapshotView | null>(null);
 
@@ -84,6 +89,7 @@ export const App: React.FC = () => {
   speedRef.current = speed;
   cameraModeRef.current = cameraMode;
   frameRef.current = frame;
+  trackedEntityIdRef.current = trackedEntityId;
 
   const applyWorkerStep = useCallback(
     (
@@ -92,6 +98,16 @@ export const App: React.FC = () => {
       isSeek: boolean,
     ) => {
       playTimeRef.current = nextFrame.currentMs;
+      // Auto-follow the recorded player across Hypixel server switches where selfEntityId changes.
+      if (
+        followSelfRef.current &&
+        nextFrame.selfEntityId >= 0 &&
+        nextFrame.selfEntityId !== trackedEntityIdRef.current
+      ) {
+        trackedEntityIdRef.current = nextFrame.selfEntityId;
+        setTrackedEntityId(nextFrame.selfEntityId);
+        sceneRef.current?.setTrackedEntity(nextFrame.selfEntityId);
+      }
       setFrame(nextFrame);
       const scene = sceneRef.current;
       if (scene) {
@@ -108,11 +124,31 @@ export const App: React.FC = () => {
       if (!worker || !durationRef.current) return;
       const clamped = Math.max(0, Math.min(durationRef.current, Math.round(targetMs)));
       playTimeRef.current = clamped;
+      seekEpochRef.current += 1;
+
+      // Latest-wins seek coalescing keeps timeline dragging smooth without queuing 50 seeks.
+      if (seekInFlightRef.current) {
+        pendingSeekMsRef.current = clamped;
+        return;
+      }
+
+      seekInFlightRef.current = true;
+      let nextTarget: number | null = clamped;
       try {
-        const res = await worker.seek(clamped);
-        applyWorkerStep(res.frame, res.meshes, true);
+        while (nextTarget !== null) {
+          const runMs = nextTarget;
+          const runEpoch = seekEpochRef.current;
+          pendingSeekMsRef.current = null;
+          const res = await worker.seek(runMs);
+          if (pendingSeekMsRef.current === null && runEpoch === seekEpochRef.current) {
+            applyWorkerStep(res.frame, res.meshes, true);
+          }
+          nextTarget = pendingSeekMsRef.current;
+        }
       } catch (e) {
         console.error("Seek failed:", e);
+      } finally {
+        seekInFlightRef.current = false;
       }
     },
     [applyWorkerStep],
@@ -121,13 +157,17 @@ export const App: React.FC = () => {
   const stepTick = useCallback(
     async (deltaTicks: number) => {
       const worker = workerRef.current;
-      if (!worker || !durationRef.current) return;
+      if (!worker || !durationRef.current || seekInFlightRef.current) return;
       setPlaying(false);
+      seekEpochRef.current += 1;
+      seekInFlightRef.current = true;
       try {
         const res = await worker.stepTick(deltaTicks);
         applyWorkerStep(res.frame, res.meshes, true);
       } catch (e) {
         console.error("Step tick failed:", e);
+      } finally {
+        seekInFlightRef.current = false;
       }
     },
     [applyWorkerStep],
@@ -140,25 +180,27 @@ export const App: React.FC = () => {
       setLoading(true);
       setError(null);
       setPlaying(false);
+      seekEpochRef.current += 1;
+      pendingSeekMsRef.current = null;
+      followSelfRef.current = true;
       setProgressStage("Reading .mcpr archive...");
       setProgressPct(20);
       try {
         sceneRef.current?.clearWorld();
-        const res = await worker.loadBytes(bytes, playerHint);
+        const res = await worker.loadBytes(bytes, playerHint, startMs);
         durationRef.current = res.summary.durationMs;
         setSummary(res.summary);
         setAllChat(res.chatLog);
-        setTrackedEntityId(res.summary.selfEntityId);
-        sceneRef.current?.setTrackedEntity(res.summary.selfEntityId);
+        const activeSelfId = res.frame.selfEntityId >= 0 ? res.frame.selfEntityId : res.summary.selfEntityId;
+        trackedEntityIdRef.current = activeSelfId;
+        setTrackedEntityId(activeSelfId);
+        sceneRef.current?.setTrackedEntity(activeSelfId);
         sceneRef.current?.teleportFreecamTo(
-          res.summary.initialPos[0],
-          res.summary.initialPos[1],
-          res.summary.initialPos[2],
+          res.frame.selfPos[0],
+          res.frame.selfPos[1],
+          res.frame.selfPos[2],
         );
         applyWorkerStep(res.frame, res.meshes, true);
-        if (startMs > 0) {
-          await seekTo(startMs);
-        }
         setPlaying(true);
         window.parent?.postMessage({ type: "mcpr-viewer:loaded", summary: res.summary }, "*");
       } catch (e) {
@@ -167,7 +209,7 @@ export const App: React.FC = () => {
         setLoading(false);
       }
     },
-    [applyWorkerStep, seekTo],
+    [applyWorkerStep],
   );
 
   const loadFromUrl = useCallback(
@@ -177,25 +219,27 @@ export const App: React.FC = () => {
       setLoading(true);
       setError(null);
       setPlaying(false);
+      seekEpochRef.current += 1;
+      pendingSeekMsRef.current = null;
+      followSelfRef.current = true;
       setProgressStage("Connecting...");
       setProgressPct(5);
       try {
         sceneRef.current?.clearWorld();
-        const res = await worker.loadUrl(url.trim(), playerHint);
+        const res = await worker.loadUrl(url.trim(), playerHint, startMs);
         durationRef.current = res.summary.durationMs;
         setSummary(res.summary);
         setAllChat(res.chatLog);
-        setTrackedEntityId(res.summary.selfEntityId);
-        sceneRef.current?.setTrackedEntity(res.summary.selfEntityId);
+        const activeSelfId = res.frame.selfEntityId >= 0 ? res.frame.selfEntityId : res.summary.selfEntityId;
+        trackedEntityIdRef.current = activeSelfId;
+        setTrackedEntityId(activeSelfId);
+        sceneRef.current?.setTrackedEntity(activeSelfId);
         sceneRef.current?.teleportFreecamTo(
-          res.summary.initialPos[0],
-          res.summary.initialPos[1],
-          res.summary.initialPos[2],
+          res.frame.selfPos[0],
+          res.frame.selfPos[1],
+          res.frame.selfPos[2],
         );
         applyWorkerStep(res.frame, res.meshes, true);
-        if (startMs > 0) {
-          await seekTo(startMs);
-        }
         setPlaying(true);
         window.parent?.postMessage({ type: "mcpr-viewer:loaded", summary: res.summary }, "*");
       } catch (e) {
@@ -204,7 +248,7 @@ export const App: React.FC = () => {
         setLoading(false);
       }
     },
-    [applyWorkerStep, seekTo],
+    [applyWorkerStep],
   );
 
   // Initialize Three.js scene, Rust WASM Worker, and 1.8.8 jsdmirror texture atlas
@@ -219,6 +263,11 @@ export const App: React.FC = () => {
     worker.onProgress = (stage, pct) => {
       setProgressStage(stage);
       setProgressPct(pct);
+    };
+    worker.onChunkBatch = (meshes) => {
+      if (!cancelled) {
+        scene.applyChunkUpdates(meshes, []);
+      }
     };
     workerRef.current = worker;
 
@@ -287,15 +336,22 @@ export const App: React.FC = () => {
     };
   }, [applyWorkerStep, loadFromUrl, seekTo]);
 
-  // Playback advance pump
+  // Playback advance pump (drift-clamped, tab-visibility safe, seek-epoch guarded)
   useEffect(() => {
     let lastWall = performance.now();
     const timer = window.setInterval(async () => {
       const nowWall = performance.now();
-      const dtWall = nowWall - lastWall;
+      const dtWall = Math.min(100, nowWall - lastWall);
       lastWall = nowWall;
 
-      if (!playingRef.current || busyRef.current || !workerRef.current || durationRef.current <= 0) {
+      if (
+        document.hidden ||
+        !playingRef.current ||
+        busyRef.current ||
+        seekInFlightRef.current ||
+        !workerRef.current ||
+        durationRef.current <= 0
+      ) {
         return;
       }
 
@@ -308,10 +364,13 @@ export const App: React.FC = () => {
       }
       if (nextMs <= playTimeRef.current) return;
 
+      const epoch = seekEpochRef.current;
       busyRef.current = true;
       try {
         const res = await workerRef.current.advance(nextMs);
-        applyWorkerStep(res.frame, res.meshes, false);
+        if (epoch === seekEpochRef.current) {
+          applyWorkerStep(res.frame, res.meshes, false);
+        }
       } catch (e) {
         console.error("Advance error:", e);
       } finally {
@@ -321,6 +380,22 @@ export const App: React.FC = () => {
 
     return () => window.clearInterval(timer);
   }, [applyWorkerStep]);
+
+  const handleSelectTracked = useCallback((id: number) => {
+    const selfId = frameRef.current?.selfEntityId ?? -1;
+    followSelfRef.current = id === selfId;
+    trackedEntityIdRef.current = id;
+    setTrackedEntityId(id);
+  }, []);
+
+  const handleTogglePlay = useCallback(() => setPlaying((p) => !p), []);
+  const handleOpenFile = useCallback(() => fileInputRef.current?.click(), []);
+  const handleSeekCb = useCallback((ms: number) => {
+    void seekTo(ms);
+  }, [seekTo]);
+  const handleStepTickCb = useCallback((d: number) => {
+    void stepTick(d);
+  }, [stepTick]);
 
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
@@ -596,10 +671,10 @@ export const App: React.FC = () => {
             onTeleportToTracked={teleportToTracked}
             players={visiblePlayers}
             trackedEntityId={trackedEntityId}
-            onSelectTracked={setTrackedEntityId}
+            onSelectTracked={handleSelectTracked}
             overlays={overlays}
             onToggleOverlay={toggleOverlay}
-            onOpenFile={() => fileInputRef.current?.click()}
+            onOpenFile={handleOpenFile}
             atlasStatus={atlasStatus}
           />
 
@@ -624,7 +699,7 @@ export const App: React.FC = () => {
                 <ChatOverlay
                   recentChat={frame.chat}
                   allChat={allChat}
-                  onSeek={(ms) => void seekTo(ms)}
+                  onSeek={handleSeekCb}
                 />
               </div>
             )}
@@ -655,9 +730,9 @@ export const App: React.FC = () => {
             speed={speed}
             rooms={summary.rooms}
             highlights={summary.highlights}
-            onTogglePlay={() => setPlaying((p) => !p)}
-            onSeek={(ms) => void seekTo(ms)}
-            onStepTick={(d) => void stepTick(d)}
+            onTogglePlay={handleTogglePlay}
+            onSeek={handleSeekCb}
+            onStepTick={handleStepTickCb}
             onSpeedChange={setSpeed}
             onNextHighlight={jumpToNextHighlight}
           />

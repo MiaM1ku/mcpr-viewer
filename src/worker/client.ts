@@ -40,6 +40,7 @@ export class ReplayWorkerClient {
   private nextId = 1;
   private pending = new Map<number, PendingCall>();
   public onProgress?: (stage: string, percent: number) => void;
+  public onChunkBatch?: (meshes: ChunkMeshPayload[]) => void;
 
   constructor() {
     this.worker = new ReplayWorker();
@@ -47,6 +48,10 @@ export class ReplayWorkerClient {
       const msg = ev.data;
       if (msg?.type === "progress") {
         this.onProgress?.(msg.stage, msg.percent);
+        return;
+      }
+      if (msg?.type === "chunkBatch") {
+        this.onChunkBatch?.(msg.meshes as ChunkMeshPayload[]);
         return;
       }
       const p = this.pending.get(msg.id);
@@ -94,12 +99,12 @@ export class ReplayWorkerClient {
     });
   }
 
-  loadBytes(buffer: ArrayBuffer, playerHint = ""): Promise<LoadResult> {
-    return this.call({ type: "loadBytes", bytes: buffer, playerHint }, [buffer]);
+  loadBytes(buffer: ArrayBuffer, playerHint = "", startMs = 0): Promise<LoadResult> {
+    return this.call({ type: "loadBytes", bytes: buffer, playerHint, startMs }, [buffer]);
   }
 
-  loadUrl(url: string, playerHint = ""): Promise<LoadResult> {
-    return this.call({ type: "loadUrl", url, playerHint });
+  loadUrl(url: string, playerHint = "", startMs = 0): Promise<LoadResult> {
+    return this.call({ type: "loadUrl", url, playerHint, startMs });
   }
 
   advance(targetMs: number): Promise<StepResult> {
